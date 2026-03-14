@@ -4,6 +4,10 @@ import * as path from "path";
 import { GO_UP_IDENTIFIER, OilState } from "../constants";
 import { removeTrailingSlash, normalizePathToUri } from "./pathUtils";
 import { newline } from "../newline";
+import {
+  getMetadataColumnsSetting,
+  getShowMetadataSetting,
+} from "./settings";
 
 export async function getDirectoryListing(
   folderPath: string,
@@ -78,6 +82,43 @@ export async function getDirectoryListing(
   });
 
   oilState.visitedPaths.set(folderPathUri, listingsWithIds);
+
+  if (getShowMetadataSetting()) {
+    const columns = new Set(getMetadataColumnsSetting());
+    const shouldReadNativeStats =
+      columns.has("permissions") || columns.has("owner") || columns.has("group");
+
+    const entryPaths = listings
+      .filter((name) => name !== "../")
+      .map((name) => {
+        const cleanName = name.endsWith("/") ? name.slice(0, -1) : name;
+        return path.join(folderPath, cleanName);
+      });
+
+    await Promise.all(
+      entryPaths.map(async (entryPath) => {
+        try {
+          const stat = await vscode.workspace.fs.stat(vscode.Uri.file(entryPath));
+          oilState.fileStats.set(entryPath, stat);
+        } catch {
+          // File may have disappeared during refresh; skip it.
+        }
+      })
+    );
+
+    if (shouldReadNativeStats) {
+      await Promise.all(
+        entryPaths.map(async (entryPath) => {
+          try {
+            const nativeStat = await fs.promises.stat(entryPath);
+            oilState.nativeFileStats.set(entryPath, nativeStat);
+          } catch {
+            // Native stat is best-effort and may fail on some FS types.
+          }
+        })
+      );
+    }
+  }
 
   return listingsWithIds.join(newline);
 }

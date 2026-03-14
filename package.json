@@ -170,6 +170,27 @@
           "type": "boolean",
           "default": false,
           "description": "Enable alternate confirmation dialog for file operations. When enabled, uses a QuickPick interface instead of the default modal confirmation dialog. Default is false."
+        },
+        "oil-code.showMetadata": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable metadata display in the oil view. When enabled, shows additional file metadata such as size and modified date. Default is false."
+        },
+        "oil-code.metadataColumns": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["size", "modified", "permissions", "owner", "group"],
+            "enumDescriptions": [
+              "File size (e.g. 1.2K)",
+              "Last modified date/time",
+              "Unix permission bits (e.g. -rw-r--r--)",
+              "Owning user name",
+              "Owning group name"
+            ]
+          },
+          "default": ["size", "modified"],
+          "description": "Specify which metadata columns to display in the oil view. Default is ['size', 'modified']."
         }
       }
     }

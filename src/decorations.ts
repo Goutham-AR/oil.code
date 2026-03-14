@@ -1,6 +1,10 @@
 import * as vscode from "vscode";
 import * as path from "path";
 import { getNerdFontFileIcon } from "./nerd-fonts";
+import { getOilState } from "./state/oilState";
+import { buildMetadataPrefix, getGroupDisplay, getOwnerDisplay } from "./utils/metadataUtils";
+import { getMetadataColumnsSetting, getShowMetadataSetting } from "./utils/settings";
+import { normalizePathToUri, removeTrailingSlash } from "./utils/pathUtils";
 
 // Create decoration type for hidden prefix
 const hiddenPrefixDecoration = vscode.window.createTextEditorDecorationType({
@@ -110,6 +114,19 @@ function getFileIcon(fileName: string, isDirectory: boolean): string {
 
 // Decoration types for different file types (created on demand)
 const fileIconDecorations = new Map<string, vscode.TextEditorDecorationType>();
+const metadataIconDecoration = vscode.window.createTextEditorDecorationType({});
+
+interface FileLineData {
+  line: number;
+  identifier: string;
+  prefixLength: number;
+  fileName: string;
+  isDirectory: boolean;
+  icon: string;
+  iconColor: string;
+  iconKey: string;
+  fullPath: string | null;
+}
 
 // Apply decorations to hide prefixes
 export function updateDecorations(editor: vscode.TextEditor | undefined) {
@@ -119,19 +136,54 @@ export function updateDecorations(editor: vscode.TextEditor | undefined) {
 
   const document = editor.document;
   const hiddenRanges: vscode.Range[] = [];
+  const fileLines: FileLineData[] = [];
 
   // Clear previous icon decorations
   fileIconDecorations.forEach((decoration) => {
     editor.setDecorations(decoration, []);
   });
+  editor.setDecorations(metadataIconDecoration, []);
 
   // Track icon decorations for this update
   const iconDecorations = new Map<string, vscode.Range[]>();
+  const metadataDecorationOptions: vscode.DecorationOptions[] = [];
 
   // Add icon after the prefix and space
   // Get appropriate icon based on configuration
   const config = vscode.workspace.getConfiguration("oil-code");
   const hasNerdFont = config.get("hasNerdFont") === true;
+  const showMetadata = getShowMetadataSetting();
+  const metadataColumns = getMetadataColumnsSetting();
+  const oilState = getOilState();
+  const fallbackPathByIdentifier = new Map<string, string>();
+
+  if (showMetadata && oilState) {
+    const currentPathKey = removeTrailingSlash(
+      normalizePathToUri(oilState.currentPath)
+    );
+    const previousListing = oilState.visitedPaths.get(currentPathKey) || [];
+
+    for (const listedLine of previousListing) {
+      const listedMatch = listedLine.match(/^(\/\d{3})\s+(.*)$/);
+      if (!listedMatch) {
+        continue;
+      }
+
+      const listedIdentifier = listedMatch[1];
+      const listedName = listedMatch[2].trim();
+      if (listedName === "../") {
+        continue;
+      }
+
+      const listedCleanName = listedName.endsWith("/")
+        ? listedName.slice(0, -1)
+        : listedName;
+      fallbackPathByIdentifier.set(
+        listedIdentifier,
+        path.join(oilState.currentPath, listedCleanName)
+      );
+    }
+  }
 
   // Find all matches of "/ddd " pattern at the start of lines
   for (let i = 0; i < document.lineCount; i++) {
@@ -141,6 +193,7 @@ export function updateDecorations(editor: vscode.TextEditor | undefined) {
     // Match /ddd pattern at start of line
     const match = text.match(/^(\/\d{3} )(.*)/);
     if (match) {
+      const identifier = match[1].trim();
       const prefixLength = match[1].length;
       const fileName = match[2].trim();
       const isDirectory = fileName.endsWith("/");
@@ -167,34 +220,55 @@ export function updateDecorations(editor: vscode.TextEditor | undefined) {
         iconKey = isDirectory ? "directory" : path.extname(fileName) || "file";
       }
 
-      // Create decoration type if it doesn't exist
-      if (!fileIconDecorations.has(iconKey)) {
-        fileIconDecorations.set(
-          iconKey,
-          vscode.window.createTextEditorDecorationType({
-            before: {
-              contentText: icon,
-              width: "1.5em",
-              color: fontColor,
-            },
-          })
-        );
-      }
+      const normalizedIcon = icon.trimEnd();
+      const cleanName = isDirectory ? fileName.slice(0, -1) : fileName;
+      const fullPath =
+        fileName !== "../" && oilState
+          ? path.join(oilState.currentPath, cleanName)
+          : null;
 
-      // Get or create the ranges array for this icon type
-      if (!iconDecorations.has(iconKey)) {
-        iconDecorations.set(iconKey, []);
-      }
+      fileLines.push({
+        line: i,
+        identifier,
+        prefixLength,
+        fileName,
+        isDirectory,
+        icon: normalizedIcon,
+        iconColor: fontColor,
+        iconKey,
+        fullPath,
+      });
 
-      // Add decoration range at the beginning of visible part
-      iconDecorations
-        .get(iconKey)!
-        .push(
-          new vscode.Range(
-            new vscode.Position(i, prefixLength),
-            new vscode.Position(i, prefixLength)
-          )
-        );
+      if (!showMetadata) {
+        // Create decoration type if it doesn't exist
+        if (!fileIconDecorations.has(iconKey)) {
+          fileIconDecorations.set(
+            iconKey,
+            vscode.window.createTextEditorDecorationType({
+              before: {
+                contentText: normalizedIcon,
+                width: "1.5em",
+                color: fontColor,
+              },
+            })
+          );
+        }
+
+        // Get or create the ranges array for this icon type
+        if (!iconDecorations.has(iconKey)) {
+          iconDecorations.set(iconKey, []);
+        }
+
+        // Add decoration range at the beginning of visible part
+        iconDecorations
+          .get(iconKey)!
+          .push(
+            new vscode.Range(
+              new vscode.Position(i, prefixLength),
+              new vscode.Position(i, prefixLength)
+            )
+          );
+      }
 
       // If cursor is within the prefix area, move it to the first visible character
       for (let selection of editor.selections) {
@@ -219,11 +293,66 @@ export function updateDecorations(editor: vscode.TextEditor | undefined) {
   // Apply the hidden prefix decoration
   editor.setDecorations(hiddenPrefixDecoration, hiddenRanges);
 
-  // Apply file type icon decorations
-  for (const [iconKey, ranges] of iconDecorations.entries()) {
-    const decoration = fileIconDecorations.get(iconKey);
-    if (decoration) {
-      editor.setDecorations(decoration, ranges);
+  if (showMetadata && oilState) {
+    let ownerWidth = 0;
+    let groupWidth = 0;
+
+    // First pass to compute dynamic owner/group widths for aligned columns.
+    for (const fileLine of fileLines) {
+      if (!fileLine.fullPath) {
+        continue;
+      }
+
+      const nativeStat = oilState.nativeFileStats.get(fileLine.fullPath);
+      ownerWidth = Math.max(ownerWidth, getOwnerDisplay(nativeStat).length);
+      groupWidth = Math.max(groupWidth, getGroupDisplay(nativeStat).length);
+    }
+
+    for (const fileLine of fileLines) {
+      let contentText = `${fileLine.icon} `;
+
+      if (fileLine.fullPath && fileLine.fileName !== "../") {
+        const fallbackPath = fallbackPathByIdentifier.get(fileLine.identifier);
+        const statPath = oilState.fileStats.has(fileLine.fullPath)
+          ? fileLine.fullPath
+          : fallbackPath;
+        const vsStat = statPath ? oilState.fileStats.get(statPath) : undefined;
+        const nativeStat = statPath
+          ? oilState.nativeFileStats.get(statPath)
+          : undefined;
+        const metadataPrefix = buildMetadataPrefix(
+          vsStat,
+          nativeStat,
+          fileLine.isDirectory,
+          metadataColumns,
+          ownerWidth,
+          groupWidth
+        );
+        contentText = `${metadataPrefix}${fileLine.icon} `;
+      }
+
+      metadataDecorationOptions.push({
+        range: new vscode.Range(
+          new vscode.Position(fileLine.line, fileLine.prefixLength),
+          new vscode.Position(fileLine.line, fileLine.prefixLength)
+        ),
+        renderOptions: {
+          before: {
+            contentText,
+            color: new vscode.ThemeColor("tab.inactiveForeground"),
+          },
+        },
+      });
+    }
+
+    editor.setDecorations(metadataIconDecoration, metadataDecorationOptions);
+  } else {
+    // Apply file type icon decorations
+    for (const [iconKey, ranges] of iconDecorations.entries()) {
+      const decoration = fileIconDecorations.get(iconKey);
+      if (decoration) {
+        editor.setDecorations(decoration, ranges);
+      }
     }
   }
 }
@@ -244,6 +373,18 @@ export function activateDecorations(context: vscode.ExtensionContext) {
     (editor) => {
       updateDecorations(editor);
     }
+  );
+
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (
+        event.affectsConfiguration("oil-code.showMetadata") ||
+        event.affectsConfiguration("oil-code.metadataColumns") ||
+        event.affectsConfiguration("oil-code.hasNerdFont")
+      ) {
+        updateDecorations(vscode.window.activeTextEditor);
+      }
+    })
   );
 
   // Add listener for cursor position changes to prevent entering hidden prefix area

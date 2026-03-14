@@ -13,6 +13,8 @@ export interface OilState {
   identifierCounter: number;
   visitedPaths: Map<string, string[]>;
   editedPaths: Map<string, string[]>;
+  fileStats: Map<string, vscode.FileStat>;
+  nativeFileStats: Map<string, import("fs").Stats>;
   openAfterSave?: string;
 }
 

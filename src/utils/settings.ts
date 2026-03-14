@@ -25,6 +25,17 @@ export function getEnableAlternateConfirmationSetting(): boolean {
   return config.get<boolean>("enableAlternateConfirmation") || false;
 }
 
+export function getShowMetadataSetting(): boolean {
+  const config = vscode.workspace.getConfiguration("oil-code");
+  return config.get<boolean>("showMetadata") || false;
+}
+
+export function getMetadataColumnsSetting(): string[] {
+  const config = vscode.workspace.getConfiguration("oil-code");
+  return config.get<string[]>("metadataColumns") || ["size", "modified"];
+}
+
+
 let restoreAutoSave = false;
 
 export async function checkAndDisableAutoSave() {
